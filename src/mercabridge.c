@@ -45,7 +45,7 @@
 #include "u256.h"
 #include "json_mini.h"
 
-#define MB_VER "0.4.2"
+#define MB_VER "0.4.3"
 #define MAXTX 512
 #define TXD_MAX (384 * 1024)
 #define BLK_MAX (8 * 1024 * 1024)
@@ -987,6 +987,7 @@ typedef struct conn_s {
     char worker[256];
     char wallet[256];
     char agent[32];      // miner software, from mining.subscribe
+    int swap_branch;     // send merkle_branch 4-byte group-swapped (legacy mercaminer); set once at subscribe
     int subscribed, authorized, fixed;
     double diff, prev_diff;
     atomic_int vd_shares;
@@ -1180,7 +1181,10 @@ static void push_job(job_t *j, int clean, int send_diff, conn_t *only)
         for (int b = 0; b < j->branch_depth; b++) {
             char bh[65];
             // Stratum v1 merkle_branch hashes are raw internal 32-byte txids (not word-swapped like prevhash).
-            bin2hex(j->branch[b], 32, bh);
+            // mercaminer (all versions up to 0.8.x, incl. FKFC builds that report as mercaminer) reads them
+            // group-swapped, the form bridges before 0.4.3 sent, so it keeps getting that form.
+            if (c->swap_branch) storage_to_hex(j->branch[b], bh);
+            else bin2hex(j->branch[b], 32, bh);
             off += snprintf(buf + off, sizeof buf - (size_t)off, "%s\"%s\"", b ? "," : "", bh);
         }
         snprintf(buf + off, sizeof buf - (size_t)off,
@@ -2256,6 +2260,14 @@ static void vardiff_eval(conn_t *c)
 
 // ---------------------------------------------------------------- handlers
 
+// Which miners get merkle_branch in the old group-swapped form (see push_job). Standard Stratum v1
+// miners (hoo_gpu, hoo_cpu, cpuminer-opt, ...) need the raw form, or every job whose block holds a
+// transaction gives "low difficulty" shares. Remove this once mercaminer parses the raw form.
+static int branch_swapped_for_agent(const char *agent)
+{
+    return agent && !strncasecmp(agent, "mercaminer/", 11);
+}
+
 static void handle_subscribe(conn_t *c, const char *rid, jnode *root)
 {
     jnode *p = jn_get(root, "params");
@@ -2268,6 +2280,7 @@ static void handle_subscribe(conn_t *c, const char *rid, jnode *root)
         }
         c->agent[i] = 0;
     }
+    c->swap_branch = branch_swapped_for_agent(c->agent);
     uint8_t r[EN1_SZ];
     if (getrandom(r, EN1_SZ, 0) != (ssize_t)EN1_SZ)
         for (int i = 0; i < EN1_SZ; i++) r[i] = (uint8_t)(rand() & 0xff);

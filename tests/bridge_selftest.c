@@ -428,6 +428,47 @@ static void test_stratum_notify_wire(void)
     close(sp[1]);
 }
 
+// Legacy mercaminer gets merkle_branch group-swapped (what it parses); everyone else gets raw order.
+static void test_branch_order_per_agent(void)
+{
+    CHECK(branch_swapped_for_agent("mercaminer/0.8.3"), "branch_agent: mercaminer/0.8.3 gets swapped form");
+    CHECK(branch_swapped_for_agent("MercaMiner/0.7.2"), "branch_agent: match ignores case");
+    CHECK(!branch_swapped_for_agent("hoo_gpu/1.5.1"), "branch_agent: hoo_gpu gets raw form");
+    CHECK(!branch_swapped_for_agent("cpuminer-opt/23.15"), "branch_agent: cpuminer-opt gets raw form");
+    CHECK(!branch_swapped_for_agent(""), "branch_agent: no agent gets raw form");
+    CHECK(!branch_swapped_for_agent("mercaminerx"), "branch_agent: needs the mercaminer/ prefix");
+
+    int sp[2];
+    CHECK(socketpair(AF_UNIX, SOCK_STREAM, 0, sp) == 0, "branch_agent: socketpair");
+    conn_t *c = conn_new(sp[0], 0);
+    c->subscribed = c->authorized = 1;
+    c->diff = 1e-4;
+    c->swap_branch = 1;
+    atomic_store(&g_solo, 0);
+    job_t j;
+    memset(&j, 0, sizeof j);
+    snprintf(j.id, sizeof j.id, "fedcba9876543210");
+    j.version = 0x20000000u;
+    j.nbits = 0x1d00ffffu;
+    j.curtime = 1700000300u;
+    j.cb1_len = 4;
+    j.cb2_len = 4;
+    fromhex("0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20", j.branch[0], 32);
+    j.branch_depth = 1;
+    pthread_mutex_lock(&g_joblock);
+    push_job(&j, 1, 1, NULL);
+    pthread_mutex_unlock(&g_joblock);
+    char buf[4096] = {0};
+    ssize_t n = recv(sp[1], buf, sizeof buf - 1, MSG_DONTWAIT);
+    CHECK(n > 0 && strstr(buf, "\"04030201080706050c0b0a09100f0e0d14131211181716151c1b1a19201f1e1d\"") != NULL,
+          "branch_agent: legacy mercaminer connection gets group-swapped merkle_branch");
+    pthread_mutex_lock(&g_conl_lock);
+    conn_unlink(c);
+    pthread_mutex_unlock(&g_conl_lock);
+    close(sp[0]);
+    close(sp[1]);
+}
+
 static void test_node_url(void)
 {
     nodeaddr_t a;
@@ -668,6 +709,7 @@ int main(void)
     test_solo_margin();
     test_vardiff_fast_start();
     test_stratum_notify_wire();
+    test_branch_order_per_agent();
     test_node_url();
     test_node_failover();
     test_config();

@@ -1,5 +1,28 @@
 # Changelog
 
+## 0.4.3
+
+- **Standard Stratum miners no longer get "low difficulty" rejects when a
+  block has transactions** (merkle_branch byte order, found and fixed by
+  MattF42, PR #1). The bridge sent each `merkle_branch` hash 4-byte
+  group-swapped, like `prevhash`. Standard Stratum v1 sends them in raw
+  order, which is what pools such as suprnova send. Miners such as `hoo_gpu`,
+  `hoo_cpu` and `cpuminer-opt` therefore built the wrong merkle root whenever
+  the block held a transaction, and every share on those jobs was rejected.
+- **mercaminer keeps working.** mercaminer (0.8.x and earlier, including FKFC
+  builds that report themselves as mercaminer) reads the swapped form, so a
+  connection whose miner name starts with `mercaminer/` still gets it. Every
+  other miner gets the standard form. Remove the exception once mercaminer
+  reads the standard form.
+- **Auto-tune is no longer restarted by every new job** (MattF42, PR #1). A
+  new block or the 15 s template refresh reset each rig's difficulty
+  measurement even when its difficulty had not changed, so a rig could stay
+  stuck at its starting difficulty. Same-block template refreshes are now
+  sent with `clean_jobs` false and no new difficulty.
+- Tests: notify wire format (prevhash swapped, merkle_branch raw, root
+  reproduces), per-miner branch form, and an end-to-end run as mercaminer
+  against a template with transactions.
+
 ## 0.4.2
 
 - **A bridge that stops always says why in the log.** Run inside `screen` or

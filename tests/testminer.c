@@ -6,6 +6,7 @@
 //   --suggest      send mining.suggest_difficulty [DIFF] after authorize
 //   --dpw DIFF     authorize with password "d=DIFF"
 //   --nosubparams  subscribe with [] instead of [agent, proto]
+//   --mercaminer   subscribe as mercaminer/test and read merkle_branch group-swapped (legacy form)
 // Prints one JSON summary line on exit.
 // SPDX-License-Identifier: MIT
 #include <stdio.h>
@@ -58,7 +59,7 @@ static char g_host[128];
 static int g_port;
 static char g_user[128];
 static int g_secs;
-static int g_do_resubmit, g_do_kobold, g_do_suggest, g_do_nosub;
+static int g_do_resubmit, g_do_kobold, g_do_suggest, g_do_nosub, g_do_merca;
 static double g_wdiff = 1e6;
 static int g_nextid = 2;
 
@@ -140,7 +141,8 @@ static void handle_notify(jnode *p)
     nj.depth = a4->n > MAXBR ? MAXBR : a4->n;
     for (int b = 0; b < nj.depth; b++) {
         jnode *bb = jn_at(a4, b);
-        if (!bb || bb->t != JN_STR || hex2bin_l(bb->s, nj.branch[b], 32)) return;
+        if (!bb || bb->t != JN_STR ||
+            (g_do_merca ? disp_to_storage(bb->s, nj.branch[b]) : hex2bin_l(bb->s, nj.branch[b], 32))) return;
     }
     nj.version = (uint32_t)strtoul(a5->s, NULL, 16);
     nj.nbits = (uint32_t)strtoul(a6->s, NULL, 16);
@@ -261,6 +263,8 @@ static void *reader_thread(void *arg)
     // 1. subscribe
     snprintf(line, sizeof line, g_do_nosub ?
              "{\"id\":0,\"method\":\"mining.subscribe\",\"params\":[]}\n" :
+             g_do_merca ?
+             "{\"id\":0,\"method\":\"mining.subscribe\",\"params\":[\"mercaminer/test\",\"2\"]}\n" :
              "{\"id\":0,\"method\":\"mining.subscribe\",\"params\":[\"testminer/0.2\",\"2\"]}\n");
     if (send_line(line) < 0) return NULL;
     wait_id(0);
@@ -378,7 +382,7 @@ static void *miner_thread(void *arg)
 int main(int argc, char **argv)
 {
     if (argc < 6) {
-        fprintf(stderr, "usage: %s HOST PORT USER NTHREADS SECS [--resubmit] [--kobold] [--suggest] [--dpw] [--nosubparams] [--diff D]\n",
+        fprintf(stderr, "usage: %s HOST PORT USER NTHREADS SECS [--resubmit] [--kobold] [--suggest] [--dpw] [--nosubparams] [--mercaminer] [--diff D]\n",
                 argv[0]);
         return 2;
     }
@@ -393,6 +397,7 @@ int main(int argc, char **argv)
         else if (!strcmp(argv[i], "--suggest")) g_do_suggest = 1;
         else if (!strcmp(argv[i], "--dpw")) g_do_suggest_dpw = 1;
         else if (!strcmp(argv[i], "--nosubparams")) g_do_nosub = 1;
+        else if (!strcmp(argv[i], "--mercaminer")) g_do_merca = 1;
         else if (!strcmp(argv[i], "--diff") && i + 1 < argc) g_wdiff = atof(argv[++i]);
         else { fprintf(stderr, "unknown opt %s\n", argv[i]); return 2; }
     }

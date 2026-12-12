@@ -107,6 +107,19 @@ else
   fail "resubmit was not seen as stale/dup (stale=$STALE dup=$DUP)"
 fi
 
+# --- legacy mercaminer: group-swapped merkle_branch (the mock template has 2 transactions) ---
+say "mining as mercaminer (legacy merkle_branch form, 2 threads, 20s)"
+MSUM=$("$B/testminer" 127.0.0.1 "$SPORT" "e2e.merca1" 2 20 --mercaminer)
+say "mercaminer: $MSUM"
+read -r MACC MSTALE MDUP MSUB < <(printf '%s' "$MSUM" | python3 -c '
+import sys, json
+d = json.load(sys.stdin)
+print(d["accepted"], d["stale"], d["dup"], d["submitted"])
+')
+MBAD=$((MSUB - MACC - MSTALE - MDUP))
+if [ "$MACC" -ge 1 ] && [ "$MBAD" -eq 0 ]; then ok "mercaminer (swapped branch) shares accepted (acc=$MACC, invalid=0)"
+else fail "mercaminer shares not accepted (acc=$MACC invalid=$MBAD summary: $MSUM)"; fi
+
 # --- mock must have accepted a block -----------------------------------------
 ACCBLK=$(python3 - "$STATUS" <<'PY'
 import json, sys
