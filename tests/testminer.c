@@ -140,7 +140,7 @@ static void handle_notify(jnode *p)
     nj.depth = a4->n > MAXBR ? MAXBR : a4->n;
     for (int b = 0; b < nj.depth; b++) {
         jnode *bb = jn_at(a4, b);
-        if (!bb || bb->t != JN_STR || disp_to_storage(bb->s, nj.branch[b])) return;
+        if (!bb || bb->t != JN_STR || hex2bin_l(bb->s, nj.branch[b], 32)) return;
     }
     nj.version = (uint32_t)strtoul(a5->s, NULL, 16);
     nj.nbits = (uint32_t)strtoul(a6->s, NULL, 16);

@@ -342,6 +342,92 @@ static void test_vardiff_fast_start(void)
     cfg = keep;
 }
 
+// Stratum v1 wire check: prevhash is 4-byte group-swapped, whereas merkle_branch hashes are raw internal
+// byte order (not group-swapped). Also verify broadcast push_job does not reset an active vardiff window
+// when the connection's difficulty did not change.
+static void test_stratum_notify_wire(void)
+{
+    int sp[2];
+    CHECK(socketpair(AF_UNIX, SOCK_STREAM, 0, sp) == 0, "notify_wire: socketpair");
+    conn_t *c = conn_new(sp[0], 0);
+    c->subscribed = c->authorized = 1;
+    c->diff = 1e-4;
+    time_t orig_t0 = time(NULL) - 25;
+    c->vd_t0 = orig_t0;
+    c->vd_widx = 2;
+    atomic_store(&c->vd_shares, 5);
+    atomic_store(&g_solo, 0);
+
+    job_t j;
+    memset(&j, 0, sizeof j);
+    snprintf(j.id, sizeof j.id, "0123456789abcdef");
+    fromhex("0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20", j.prev, 32);
+    j.version = 0x20000000u;
+    j.nbits = 0x1d00ffffu;
+    j.curtime = 1700000200u;
+    j.height = 1234;
+    j.cb1_len = 4;
+    j.cb2_len = 4;
+
+    uint8_t leaves[3][32], root[32];
+    fromhex(GOLDEN_CB_TXID, leaves[0], 32);
+    fromhex("11223344556677889900aabbccddeeff00112233445566778899aabbccddeeff", leaves[1], 32);
+    fromhex("ffeeddccbbaa99887766554433221100ffeeddccbbaa99887766554433221100", leaves[2], 32);
+    merkle_path(leaves, 3, root, j.branch);
+    j.branch_depth = 2;
+
+    pthread_mutex_lock(&g_joblock);
+    push_job(&j, 1, 1, NULL);
+    pthread_mutex_unlock(&g_joblock);
+
+    CHECK(c->vd_t0 == orig_t0 && c->vd_widx == 2 && atomic_load(&c->vd_shares) == 5,
+          "notify_wire: broadcast push_job preserves vardiff window when diff unchanged");
+
+    char buf[4096] = {0};
+    ssize_t n = recv(sp[1], buf, sizeof buf - 1, MSG_DONTWAIT);
+    CHECK(n > 0, "notify_wire: received push_job payload");
+    char *nl = strstr(buf, "\"mining.notify\"");
+    CHECK(nl != NULL, "notify_wire: mining.notify present");
+    if (nl) {
+        char *eol = strchr(nl, '\n');
+        if (eol) *eol = 0;
+        char *obj = strrchr(buf, '{');
+        if (obj > nl) obj = NULL;
+        // nl points inside the second line; find the start of that JSON line
+        const char *line = buf;
+        for (const char *p = buf; p < nl; p++) if (*p == '\n') line = p + 1;
+        jnode r;
+        CHECK(jn_parse(line, &r) == 0, "notify_wire: notify parses");
+        jnode *p = jn_get(&r, "params");
+        jnode *prevn = p ? jn_at(p, 1) : NULL;
+        jnode *brn = p ? jn_at(p, 4) : NULL;
+        CHECK(prevn && prevn->t == JN_STR &&
+              !strcmp(prevn->s, "04030201080706050c0b0a09100f0e0d14131211181716151c1b1a19201f1e1d"),
+              "notify_wire: prevhash is 4-byte group-swapped");
+        CHECK(brn && brn->t == JN_ARR && brn->n == 2, "notify_wire: merkle_branch has 2 entries");
+        if (brn && brn->n == 2) {
+            uint8_t wire_br[2][32], got_root[32];
+            jnode *b0 = jn_at(brn, 0), *b1 = jn_at(brn, 1);
+            CHECK(b0 && b0->t == JN_STR && hexeq(j.branch[0], 32, b0->s),
+                  "notify_wire: merkle_branch[0] is raw internal order (not group-swapped)");
+            CHECK(b1 && b1->t == JN_STR && hexeq(j.branch[1], 32, b1->s),
+                  "notify_wire: merkle_branch[1] is raw internal order (not group-swapped)");
+            fromhex(b0->s, wire_br[0], 32);
+            fromhex(b1->s, wire_br[1], 32);
+            fold_root(leaves[0], wire_br, 2, got_root);
+            CHECK(memcmp(got_root, root, 32) == 0,
+                  "notify_wire: folding coinbase txid through wire merkle_branch reproduces root");
+        }
+        jn_free_root(&r);
+    }
+
+    pthread_mutex_lock(&g_conl_lock);
+    conn_unlink(c);
+    pthread_mutex_unlock(&g_conl_lock);
+    close(sp[0]);
+    close(sp[1]);
+}
+
 static void test_node_url(void)
 {
     nodeaddr_t a;
@@ -581,6 +667,7 @@ int main(void)
     test_coinbase_and_block();
     test_solo_margin();
     test_vardiff_fast_start();
+    test_stratum_notify_wire();
     test_node_url();
     test_node_failover();
     test_config();

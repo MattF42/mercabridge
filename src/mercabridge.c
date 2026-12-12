@@ -1162,6 +1162,7 @@ static void push_job(job_t *j, int clean, int send_diff, conn_t *only)
 
         char buf[8192];
         int off = 0;
+        double diff_before = c->diff;
         if (send_diff && atomic_load_explicit(&g_solo, memory_order_relaxed) && !c->fixed) {
             // Solo: the miner gets the network difficulty of this job, so it only reports blocks.
             double sd = solo_diff_for(j->nbits);
@@ -1178,7 +1179,8 @@ static void push_job(job_t *j, int clean, int send_diff, conn_t *only)
                         j->id, prevhex, cb1h, cb2h);
         for (int b = 0; b < j->branch_depth; b++) {
             char bh[65];
-            storage_to_hex(j->branch[b], bh);
+            // Stratum v1 merkle_branch hashes are raw internal 32-byte txids (not word-swapped like prevhash).
+            bin2hex(j->branch[b], 32, bh);
             off += snprintf(buf + off, sizeof buf - (size_t)off, "%s\"%s\"", b ? "," : "", bh);
         }
         snprintf(buf + off, sizeof buf - (size_t)off,
@@ -1189,8 +1191,8 @@ static void push_job(job_t *j, int clean, int send_diff, conn_t *only)
         conn_send_nolock(c, buf);
         pthread_mutex_unlock(&c->wlock);
         c->jobs_sent++;
-        if (send_diff) {
-            // New job with a fresh set_difficulty: restart the vardiff tracker.
+        if (send_diff && (only != NULL || c->diff != diff_before)) {
+            // Difficulty was initialized or changed for this connection: restart the vardiff tracker.
             c->vd_t0 = time(NULL);
             c->vd_widx = 0;
             atomic_store_explicit(&c->vd_shares, 0, memory_order_relaxed);
@@ -2683,7 +2685,7 @@ static double nbits_to_diff(uint32_t nbits)
 // Promotes a freshly polled template job to g_cur; the old g_cur becomes g_prev
 // and the job two steps back is released. j's single ref is transferred to
 // g_cur. Caller holds g_joblock.
-static void publish_job(job_t *j)
+static void publish_job(job_t *j, int clean)
 {
     job_t *two_back = g_prev;
     g_prev = g_cur;
@@ -2695,7 +2697,7 @@ static void publish_job(job_t *j)
     pthread_mutex_lock(&g_statl);
     g_net_diff = nbits_to_diff(j->nbits);
     pthread_mutex_unlock(&g_statl);
-    push_job(j, 1, 1, NULL);
+    push_job(j, clean, clean, NULL);
     logf_("job %s published (height %llu, %d txs)",
           j->id, (unsigned long long)j->height, j->ntx);
 }
@@ -3869,9 +3871,9 @@ static void *poller_thread(void *arg)
                 pthread_mutex_lock(&g_joblock);
                 // Re-check under the lock (a same-tip refresh may have raced).
                 if (!g_cur || memcmp(j->prev, g_cur->prev, 32) != 0)
-                    publish_job(j);
+                    publish_job(j, 1);
                 else if (repush && time(NULL) - cur_made >= 15)
-                    publish_job(j);
+                    publish_job(j, 0);
                 else
                     job_unref(j);
                 pthread_mutex_unlock(&g_joblock);
